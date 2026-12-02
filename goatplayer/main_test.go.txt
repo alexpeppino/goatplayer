@@ -1,0 +1,140 @@
+package main
+
+import (
+	"fmt"
+	"goatplayer/internal/K"
+	af "goatplayer/internal/audiofiles"
+	"goatplayer/internal/mpv"
+	"goatplayer/internal/small/dura"
+	"goatplayer/internal/small/utils"
+	"goatplayer/internal/table"
+	"goatplayer/internal/term/ctlseqs"
+	"goatplayer/internal/trace"
+	"log"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestMain(t *testing.T) {
+	testPlayer()
+}
+
+func testPlayer() {
+	/// doesnt work
+	// r, _ := io.Pipe()
+	// scanner := bufio.NewScanner(r)
+	// fmt.Fprintln(os.Stdout, "enter:")
+	// scanner.Scan()
+	// name := scanner.Text()
+	// fmt.Fprintln(os.Stdout, name)
+	var PlayTest mPlaylist
+	var sig chan uint16
+	sig = make(chan uint16)
+	var args = make(map[string]string)
+
+	Play = &PlayTest
+	isArg := func(name string) bool {
+		_, ok := args[name]
+		return ok
+	}
+	argContains := func(field, name string) bool {
+		if isArg(name) {
+			return strings.Contains(strings.ToLower(field), strings.ToLower(args[name]))
+		}
+		return false
+	}
+
+	fmt.Printf("args: %#v\n", os.Args[3:])
+	if len(os.Args) < 4 {
+		fmt.Println("no args")
+		os.Exit(1)
+	}
+	for _, arg := range os.Args[3:] {
+		if index := strings.Index(arg, "="); index != -1 {
+			v := arg[index+1:]
+			args[arg[:index]] = strings.ReplaceAll(v, "-", " ")
+		} else {
+			args[arg] = "true"
+		}
+	}
+	// fmt.Println(args)
+
+	Set.InitSettings()
+	Set.LoadSettings()
+	Set.RepeatMode.Pos = K.SET_POS_REPEAT_OFF
+	trace.Printf("args: %v", os.Args[3:])
+	trace.Printf("equalizer: %v", Equalizer.EquSets[Set.Equalizer.Pos])
+
+	err := af.LoadDataFromFile()
+	if err != nil {
+		log.Fatal(err)
+	}
+	af.PrepareMpFilenameIndex()
+
+	ui_pl.Volume = "100"
+	if isArg("speed") {
+		ui_pl.Speed = args["speed"]
+	} else {
+		ui_pl.Speed = "1.12"
+	}
+	if isArg("seconds") {
+		Set.PlaySecs.Pos = utils.Str2uint(args["seconds"])
+	}
+	Play.keys.ActiveI = 0
+
+	var count uint16
+	for i := range af.Sl {
+		audiof := &af.Sl[i]
+		if !isArg("artist") || argContains(audiof.Artist, "artist") {
+			if !isArg("composer") || argContains(audiof.Composer, "composer") {
+				if !isArg("title") || argContains(audiof.Title, "title") {
+					if !isArg("album") || argContains(audiof.Album, "album") {
+						count++
+						trace.Printf("%3d · %s · %s · %s  (%s)", count, audiof.Artist, audiof.Album, audiof.Title, audiof.Composer)
+						if isArg("preview") {
+							if isArg("composer") {
+								fmt.Printf("%3d · %s · %s · %s\n", count, audiof.Artist, audiof.Composer, audiof.Title)
+							} else {
+								fmt.Printf("%3d · %s · %s  (%s #%d)\n", count, audiof.Artist, audiof.Title, audiof.Album, audiof.TrackI)
+							}
+						}
+						Play.dbIndexes.AppendIndex(uint16(i))
+						Play.keys.Append(&table.TKey{Value: af.Sl[i].Filename, LineI: 0, DbIndex: uint16(i), IsActive: false})
+						Play.totDuration += audiof.Duration
+					}
+				}
+			}
+		}
+	}
+	trace.Printf("len %d", len(Play.dbIndexes.Sl))
+	fmt.Printf("found %d audiofiles\n", count)
+	if len(Play.dbIndexes.Sl) == 0 {
+		os.Exit(1)
+	}
+
+	go Player_go(sig)
+	sig <- 1
+	var oldActive = K.UNSET
+	fmt.Println()
+	count = 0
+	for {
+		utils.Sleep(2)
+		time := mpv.GetFileTime()
+		active := Play.keys.GetActive()
+		audiof := &af.Sl[active.DbIndex]
+		if Play.keys.ActiveI != oldActive {
+			count++
+			fmt.Printf("%s\r", ctlseqs.ERASE_TO_LEFT)
+			if isArg("composer") {
+				fmt.Printf("%3d · %s · %s · %s\n", count, audiof.Artist, audiof.Composer, audiof.Title)
+			} else {
+				fmt.Printf("%3d · %s · %s  (%s #%d)\n", count, audiof.Artist, audiof.Title, audiof.Album, audiof.TrackI)
+			}
+			oldActive = Play.keys.ActiveI
+		}
+		bar1, _ := dura.FormatPartialAndTotalBoth(time/100, audiof.Duration/100, "")
+		bar2, _ := dura.FormatPartialAndTotalBoth((time+Play.precDuration)/100, Play.totDuration/100, "")
+		fmt.Printf("\rTime: %s  |  List: %s", bar1, bar2)
+	}
+}
